@@ -19,18 +19,28 @@ import * as comparison from './reports/comparison.js';
 import * as quality from './reports/quality.js';
 import * as query from './reports/query.js';
 import * as integrity from './persistence/integrity.js';
+import * as retentionPolicy from './retention/policy.js';
+import * as materialArchive from './retention/materialArchive.js';
+import * as releases from './retention/releases.js';
+import * as checkpoint from './retention/checkpoint.js';
 
 const MUTATE = {
   'add-plot': plots.create, 'close-plot': plots.close, 'add-source': sources.add,
   'rotate-source': sources.rotate, 'retire-source': sources.retire,
   'open-assignment': schedule.open, 'cancel-assignment': schedule.cancel, 'review-anomaly': anomalies.conclude,
   'publish-report': publication.create, 'withdraw-report': publication.withdraw,
+  'retention-config': retentionPolicy.setConfig,
+  'archive-materials': materialArchive.create,
+  'release-request': releases.createRequest,
+  'release-review': releases.review,
 };
 const LOOKUP = {
   plots: plots.list, sources: sources.list, assignments: schedule.list, lane: queue.status,
   packets: queue.history, anomalies: anomalies.list, observations: query.series,
   quality:quality.dashboard,'quality-overview':quality.overview,preview: coverage.preview, reports: publication.list, report: publication.view,
   receipts:receipts.list,'source-timeline':sourceReview.timeline,'evidence-index':diagnosis.evidenceIndex,'compare-reports':comparison.compare,'report-source':comparison.sourceProof,
+  'release-list': releases.list, 'release-view': releases.view,
+  'material-archives': materialArchive.list, 'material-archive': materialArchive.view,
 };
 
 export class Center {
@@ -103,6 +113,17 @@ export class Center {
         record(raw);
         return integrity.inspect(db, this.journal);
       }
+      if (action === 'retention-policy') return retentionPolicy.getConfig(db, now(db, this.clock));
+      if (action === 'retention-candidates') {
+        return retentionPolicy.candidates(db, now(db, this.clock), raw, this.journal);
+      }
+      if (action === 'release-assessment') {
+        return releases.assessment(db, now(db, this.clock), raw, this.journal);
+      }
+      if (action === 'material-state') {
+        return checkpoint.materialState(db, now(db, this.clock), raw, this.journal);
+      }
+      if (action === 'checkpoint-verify') return checkpoint.verifyCheckpoint(db, raw, this.journal);
       fail('action', '未知本机办理动作');
     });
   }

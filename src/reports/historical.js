@@ -2,6 +2,7 @@ import { record, id, integer, canonical, digest, fail } from '../contract.js';
 import { missing } from '../persistence/database.js';
 import { reconstructLane } from '../persistence/reconstruct.js';
 import { CHANNELS } from '../registry/schedule.js';
+import { resolveFrame } from '../retention/evidence.js';
 
 function events(db, through, kinds) {
   const placeholders=kinds.map(()=>'?').join(',');
@@ -22,7 +23,7 @@ function channelView(values, name, issues) {
     value:combined,reasons:issues};
 }
 
-function evidenceFor(db, original, journal, cut) {
+function evidenceFor(db, original, journal, cut, centerJournal = null) {
   const state=reconstructLane(journal,original.expected);
   if (!state.ok) fail('history','无法重建原时段投递');
   const anomalies=new Map();
@@ -43,13 +44,16 @@ function evidenceFor(db, original, journal, cut) {
   const material=[];
   const sourceEvidence=[];
   for (const seq of state.accepted) {
-    const persisted=missing(db.prepare('SELECT checksum,envelope FROM packets WHERE assignment=? AND seq=?').get(original.assignment,seq),
-      '历史帧已经丢失');
-    if (persisted.checksum!==state.stored.get(seq).checksum || digest(JSON.parse(persisted.envelope))!==persisted.checksum) {
+    const resolved = resolveFrame(db, centerJournal, { assignment: original.assignment, seq });
+    if (resolved.tier !== 'original' && resolved.tier !== 'archive') {
+      fail('history','原始帧与可核归档均不可用，不能按原发布截面独立重算');
+    }
+    const checksum = resolved.checksum;
+    if (checksum !== state.stored.get(seq).checksum) {
       fail('history','历史帧摘要不符');
     }
-    const value=JSON.parse(persisted.envelope).value;
-    sourceEvidence.push({seq,checksum:persisted.checksum});
+    const value = resolved.value;
+    sourceEvidence.push({seq,checksum});
     if (value.stamp>=cut.starts && value.stamp<cut.ends) {
       for (const reading of value.readings) material.push({channel:reading.channel,amount:reading.value,quality:reading.quality});
     }
@@ -67,7 +71,7 @@ function evidenceFor(db, original, journal, cut) {
   };
 }
 
-export function reconstruct(db, through, cut) {
+export function reconstruct(db, through, cut, centerJournal = null) {
   const recorded=events(db,through,['assignment-opened','packet-stored','packet-accepted','anomaly-opened',
     'anomaly-reviewed','lane-sealed']);
   const byAssignment=new Map();
@@ -79,7 +83,7 @@ export function reconstruct(db, through, cut) {
   for (const [assignment, history] of byAssignment) {
     const started=history.find(one=>one.kind==='assignment-opened');
     if (!started || started.details.plot!==cut.plot || started.details.starts>=cut.ends || started.details.ends<=cut.starts) continue;
-    result.push(evidenceFor(db,{...started.details,assignment},history,cut));
+    result.push(evidenceFor(db,{...started.details,assignment},history,cut,centerJournal));
   }
   result.sort((a,b)=>a.assignment<b.assignment?-1:a.assignment>b.assignment?1:0);
   const metrics=CHANNELS.map(channel=>{
@@ -101,7 +105,7 @@ export function review(db, raw, journal) {
   const event=missing(db.prepare("SELECT number,details FROM journal WHERE kind='report-published' AND subject=?").get(String(row.number)));
   const prefix=journal.verify(db,event.number);
   if (!prefix.ok) return {valid:false,reason:'journal'};
-  const summary=reconstruct(db,event.number-1,{plot:row.plot,starts:row.starts,ends:row.ends});
+  const summary=reconstruct(db,event.number-1,{plot:row.plot,starts:row.starts,ends:row.ends},journal);
   return {valid:digest(summary)===row.checksum && canonical(summary)===row.summary,
     report:row.number,through:event.number-1,checksum:digest(summary),state:summary.state};
 }

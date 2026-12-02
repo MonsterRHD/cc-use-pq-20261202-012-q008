@@ -30,7 +30,9 @@ export function enqueue(db, at, value, raw, checksum, journal) {
   }
   if (state.status !== 'open') fail('lane_closed', '该时段已停止接纳新帧');
   if (value.seq > state.high + MAX_AHEAD) fail('ahead', '请先补齐较早序号');
-  db.prepare('INSERT INTO packets VALUES (?,?,?,?,?,?,?,NULL)')
+  db.prepare(`INSERT INTO packets
+      (assignment,seq,checksum,previous,envelope,received,state,reason)
+      VALUES (?,?,?,?,?,?,?,NULL)`)
     .run(value.assignment, value.seq, checksum, value.previous, canonical(raw), at, 'waiting');
   journal.append(db, at, 'packet-stored', value.assignment,
     { seq: value.seq, checksum, previous: value.previous });

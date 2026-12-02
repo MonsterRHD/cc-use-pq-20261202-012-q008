@@ -24,10 +24,47 @@ CREATE TABLE lanes (
   assignment TEXT PRIMARY KEY REFERENCES assignments(code),
   high INTEGER NOT NULL DEFAULT 0, head TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open'
 );
+CREATE TABLE retention_config (
+  id INTEGER PRIMARY KEY CHECK (id=1),
+  period_seconds INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+INSERT INTO retention_config(id,period_seconds,updated) VALUES(1,0,0);
+CREATE TABLE release_requests (
+  number INTEGER PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'pending',
+  reason TEXT NOT NULL,
+  items TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  decided INTEGER,
+  decision TEXT,
+  note TEXT,
+  executed INTEGER
+);
+CREATE TABLE release_items (
+  request INTEGER NOT NULL REFERENCES release_requests(number),
+  assignment TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  checksum TEXT NOT NULL,
+  outcome TEXT NOT NULL DEFAULT 'pending',
+  released_at INTEGER,
+  PRIMARY KEY(request,assignment,seq)
+);
+CREATE TABLE material_archives (
+  number INTEGER PRIMARY KEY,
+  archive_id TEXT NOT NULL UNIQUE,
+  path TEXT NOT NULL,
+  package_checksum TEXT NOT NULL,
+  items TEXT NOT NULL,
+  certificate TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'verified'
+);
 CREATE TABLE packets (
   assignment TEXT NOT NULL REFERENCES assignments(code), seq INTEGER NOT NULL,
-  checksum TEXT NOT NULL, previous TEXT NOT NULL, envelope TEXT NOT NULL, received INTEGER NOT NULL,
+  checksum TEXT NOT NULL, previous TEXT NOT NULL, envelope TEXT, received INTEGER NOT NULL,
   state TEXT NOT NULL, reason TEXT,
+  released_at INTEGER, release_request INTEGER REFERENCES release_requests(number),
   PRIMARY KEY(assignment,seq), UNIQUE(assignment,checksum)
 );
 CREATE TABLE receipts (
@@ -64,4 +101,8 @@ CREATE INDEX source_epoch ON assignments(source,epoch,starts);
 CREATE INDEX observation_time ON observations(assignment,stamp);
 CREATE INDEX report_plot ON reports(plot,starts,ends,revision);
 CREATE INDEX anomaly_state ON anomalies(state,number);
+CREATE INDEX release_request_status ON release_requests(status,number);
+CREATE INDEX release_item_assignment ON release_items(assignment,seq);
+CREATE INDEX material_archive_created ON material_archives(created,number);
+CREATE INDEX packet_release ON packets(release_request);
 `;

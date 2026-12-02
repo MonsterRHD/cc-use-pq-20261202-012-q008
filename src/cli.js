@@ -10,6 +10,7 @@ import { createServer, listen } from './ingest/transport.js';
 
 const HELP = `fieldwatch-ledger
   demo
+  retention-demo
   init <账本路径> <签章材料文件>
   key <输出文件>
   operate <账本> <签章材料> <动作> [JSON文件]
@@ -21,6 +22,10 @@ const HELP = `fieldwatch-ledger
   outbox <目录> <配置JSON> report
   outbox <目录> <配置JSON> send <端口> [数量]
 需要规范 JSON 文件，可使用 API 或 canonical 函数生成。
+保留手续动作：retention-config、retention-policy、retention-candidates、
+  archive-materials、release-request、release-assessment、release-review、
+  release-list、release-view、material-archives、material-archive、
+  material-state、checkpoint-verify。
 `;
 
 function key(path) {
@@ -36,6 +41,10 @@ async function run(args) {
   if (mode === 'demo') {
     const { demo } = await import('./demo.js');
     return await demo();
+  }
+  if (mode === 'retention-demo') {
+    const { retentionDemo } = await import('./retention/demo.js');
+    return await retentionDemo();
   }
   if (mode === 'key' && rest.length === 1) {
     return { output: save(rest[0],randomBytes(32).toString('hex')) };
@@ -97,7 +106,9 @@ try {
     if (result.ok === false || result.valid === false) process.exitCode=3;
   }
 } catch (error) {
-  console.error(canonical({ error: error instanceof Problem ? error.code : 'internal',
-    message: error instanceof Problem ? error.message : error.name }));
+  const payload = { error: error instanceof Problem ? error.code : 'internal',
+    message: error instanceof Problem ? error.message : error.name };
+  if (error instanceof Problem && error.details !== undefined) payload.details = error.details;
+  console.error(canonical(payload));
   process.exitCode=2;
 }

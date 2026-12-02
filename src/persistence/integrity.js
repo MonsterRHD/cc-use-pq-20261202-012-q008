@@ -3,6 +3,7 @@ import { ZERO } from './journal.js';
 import * as reconstruction from './reconstruct.js';
 import * as receipts from '../reports/receipts.js';
 import * as wire from '../ingest/wire.js';
+import { retentionAudit } from '../retention/audit.js';
 
 function issue(group, code, reason) {
   return { group, code, reason };
@@ -78,35 +79,61 @@ function stream(db, lane, history) {
   let high = 0;
   let lastStamp = 0;
   for (const row of packets) {
-    try {
-      const parsed = JSON.parse(row.envelope);
-      const { value, checksum } = wire.authenticate(material.secret, parsed);
-      wire.validateScope(assignment, value, row.received);
-      if (checksum !== row.checksum || value.seq !== row.seq || value.previous !== row.previous) {
-        results.push(issue('packet', lane.assignment + '/' + row.seq, 'binding'));
-      }
-      const stored = one(history, 'packet-stored', item => item.seq === row.seq);
-      const accepted = one(history, 'packet-accepted', item => item.seq === row.seq);
-      if (!stored || stored.details.checksum !== row.checksum || stored.at !== row.received ||
-          Boolean(accepted) !== (row.state === 'accepted') || (accepted && accepted.details.checksum !== checksum)) {
-        results.push(issue('packet', lane.assignment + '/' + row.seq, 'event'));
-      }
-      const observations = db.prepare('SELECT channel,stamp,amount,quality,received FROM observations WHERE assignment=? AND seq=? ORDER BY channel')
-        .all(lane.assignment, row.seq);
-      if (row.state === 'accepted') {
-        const facts = value.readings.map(item => ({ channel: item.channel, stamp: value.stamp, amount: item.value,
-          quality: item.quality, received: row.received })).sort((a,b) => a.channel.localeCompare(b.channel));
-        if (value.seq !== high + 1 || value.previous !== head || value.stamp < lastStamp || !equal(observations, facts)) {
-          results.push(issue('packet', lane.assignment + '/' + row.seq, 'continuity'));
+    const key = lane.assignment + '/' + row.seq;
+    const stored = one(history, 'packet-stored', item => item.seq === row.seq);
+    const accepted = one(history, 'packet-accepted', item => item.seq === row.seq);
+    if (!stored || stored.details.checksum !== row.checksum || stored.at !== row.received ||
+        Boolean(accepted) !== (row.state === 'accepted') ||
+        (accepted && accepted.details.checksum !== row.checksum)) {
+      results.push(issue('packet', key, 'event'));
+    }
+    const observations = db.prepare('SELECT channel,stamp,amount,quality,received FROM observations WHERE assignment=? AND seq=? ORDER BY channel')
+      .all(lane.assignment, row.seq);
+    if (row.envelope !== null) {
+      try {
+        const parsed = JSON.parse(row.envelope);
+        const { value, checksum } = wire.authenticate(material.secret, parsed);
+        wire.validateScope(assignment, value, row.received);
+        if (checksum !== row.checksum || value.seq !== row.seq || value.previous !== row.previous) {
+          results.push(issue('packet', key, 'binding'));
         }
-        high = value.seq;
-        head = checksum;
-        lastStamp = value.stamp;
-      } else if (observations.length) {
-        results.push(issue('packet', lane.assignment + '/' + row.seq, 'unaccepted-observations'));
+        if (row.state === 'accepted') {
+          const facts = value.readings.map(item => ({ channel: item.channel, stamp: value.stamp, amount: item.value,
+            quality: item.quality, received: row.received })).sort((a,b) => a.channel.localeCompare(b.channel));
+          if (value.seq !== high + 1 || value.previous !== head || value.stamp < lastStamp || !equal(observations, facts)) {
+            results.push(issue('packet', key, 'continuity'));
+          }
+          high = value.seq;
+          head = checksum;
+          lastStamp = value.stamp;
+        } else if (observations.length) {
+          results.push(issue('packet', key, 'unaccepted-observations'));
+        }
+      } catch {
+        results.push(issue('packet', key, 'invalid'));
       }
-    } catch {
-      results.push(issue('packet', lane.assignment + '/' + row.seq, 'invalid'));
+      continue;
+    }
+
+    // The raw envelope has been released through the retention procedure. The
+    // retained anchor row, journal events, signed receipts and the checksum
+    // chain must still explain the sequence without the original bytes.
+    if (!row.released_at || !row.release_request) {
+      results.push(issue('packet', key, 'release-anchor'));
+    }
+    if (row.state === 'accepted') {
+      if (row.seq !== high + 1 || row.previous !== head) {
+        results.push(issue('packet', key, 'continuity'));
+      }
+      const stamps = [...new Set(observations.map(item => item.stamp))];
+      if (!observations.length || stamps.length !== 1 || stamps[0] < lastStamp) {
+        results.push(issue('packet', key, 'released-continuity'));
+      }
+      high = row.seq;
+      head = row.checksum;
+      if (stamps.length === 1) lastStamp = stamps[0];
+    } else if (observations.length) {
+      results.push(issue('packet', key, 'unaccepted-observations'));
     }
   }
   if (lane.high !== high || lane.head !== head) results.push(issue('lane', lane.assignment, 'head'));
@@ -181,12 +208,14 @@ export function inspect(db, journal) {
       for (const row of db.prepare('SELECT * FROM lanes').all()) {
         findings.push(...stream(db, row, events.get(row.assignment) ?? []));
       }
-      findings.push(...anomalyEvidence(db, events), ...reports(db, events), ...reconstruction.compare(db,events), ...receipts.audit(db,events,journal));
+      findings.push(...anomalyEvidence(db, events), ...reports(db, events), ...reconstruction.compare(db,events),
+        ...receipts.audit(db,events,journal), ...retentionAudit(db, journal));
     } catch {
       findings.push(issue('storage', 'internal', 'malformed'));
     }
   }
-  const counts = Object.fromEntries(['plots','sources','assignments','packets','observations','anomalies','reports','receipts']
+  const counts = Object.fromEntries(['plots','sources','assignments','packets','observations','anomalies','reports','receipts',
+    'release_requests','material_archives']
     .map(table => [table, db.prepare('SELECT count(*) AS value FROM '+table).get().value]));
   return { ok: sqlite && references && chain.ok && !findings.length, sqlite, references, chain, findings: findings.slice(0,100), counts };
 }

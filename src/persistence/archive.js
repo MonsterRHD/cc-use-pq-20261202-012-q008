@@ -18,7 +18,7 @@ function copyState(path,journal) {
   const db=new DatabaseSync(target,{readOnly:true});
   try {
     db.exec('PRAGMA trusted_schema=OFF');
-    if (db.prepare('PRAGMA user_version').get().user_version!==1201) fail('archive','备份版本不符');
+    if (db.prepare('PRAGMA user_version').get().user_version!==1202) fail('archive','备份版本不符');
     const checked=inspect(db,journal);
     const after=lstatSync(target);
     if (identity(before)!==identity(after)) fail('archive','检查过程中快照改变');
